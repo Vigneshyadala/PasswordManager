@@ -10,7 +10,7 @@
 
 > A cloud-encrypted password vault built with Firebase — private, cross-device, always safe.
 
-**Developed & Designed by [Vignesh Yadala](https://github.com/Vigneshyadala) & Noshitha Yadala — © 2026**
+**Developed & Designed by [Vignesh Yadala](https://github.com/Vigneshyadala) — © 2026**
 
 [![Live Demo](https://img.shields.io/badge/🌐%20Live%20Demo-passwordmanager--79525.web.app-blueviolet?style=for-the-badge)](https://passwordmanager-79525.web.app)
 [![GitHub](https://img.shields.io/badge/GitHub-Vigneshyadala-black?style=for-the-badge&logo=github)](https://github.com/Vigneshyadala/PasswordManager)
@@ -154,7 +154,6 @@ PasswordManager/
 | Name | Role | GitHub |
 |------|------|--------|
 | **Vignesh Yadala** | Developer & Designer | [![GitHub](https://img.shields.io/badge/GitHub-Vigneshyadala-black?style=flat&logo=github)](https://github.com/Vigneshyadala) |
-| **Noshitha Yadala** | Developer & Designer | — |
 
 </div>
 
@@ -162,7 +161,7 @@ PasswordManager/
 
 <div align="center">
 
-**🔐 Password Manager — All Rights Reserved © Noshitha & Vignesh 2026**
+**🔐 Password Manager — All Rights Reserved © Vignesh Yadala 2026**
 
 *Built with using Firebase & JavaScript*
 
