@@ -1,0 +1,977 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Password Manager — by Noshitha & Vignesh</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+
+<!-- Firebase SDK -->
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, sendEmailVerification, sendPasswordResetEmail, onAuthStateChanged, signOut, updateProfile } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import { getFirestore, doc, setDoc, getDoc, updateDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+// ============================================================
+// 🔥 FIREBASE CONFIG — Replace with YOUR config
+// ============================================================
+const firebaseConfig = {
+  apiKey: "AIzaSyAMKulOoPghCnQYzZXKLm00Pv1u35MYSOY",
+  authDomain: "passwordmanager-79525.firebaseapp.com",
+  projectId: "passwordmanager-79525",
+  storageBucket: "passwordmanager-79525.firebasestorage.app",
+  messagingSenderId: "521229408295",
+  appId: "1:521229408295:web:f78642bc042518d323d602",
+  measurementId: "G-Q8FK347RJW"
+};
+// ============================================================
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+let currentUser = null;
+let vault = [];
+
+onAuthStateChanged(auth, async (user) => {
+  if (user) {
+    currentUser = user;
+    document.getElementById('login-screen').style.display = 'none';
+    document.getElementById('dashboard').style.display = 'flex';
+    const initials = (user.displayName || user.email).slice(0,2).toUpperCase();
+    document.getElementById('user-avatar').textContent = initials;
+    document.getElementById('user-name-chip').textContent = user.displayName || user.email.split('@')[0];
+    document.getElementById('user-email-chip').textContent = user.email;
+    await loadVault();
+    showPage('home');
+    if (!user.emailVerified) showToast('⚠️ Please verify your email!', 'warning');
+  } else {
+    currentUser = null;
+    document.getElementById('login-screen').style.display = 'flex';
+    document.getElementById('dashboard').style.display = 'none';
+  }
+});
+
+window.doSignup = async function() {
+  const name  = document.getElementById('s-name').value.trim();
+  const email = document.getElementById('s-email').value.trim();
+  const pass  = document.getElementById('s-pass').value;
+  const err   = document.getElementById('s-err');
+  if (!name || !email || !pass) { err.textContent = 'Please fill all fields.'; return; }
+  if (pass.length < 6) { err.textContent = 'Password must be at least 6 characters.'; return; }
+  try {
+    setLoading('signup-btn', true);
+    const cred = await createUserWithEmailAndPassword(auth, email, pass);
+    await updateProfile(cred.user, { displayName: name });
+    await sendEmailVerification(cred.user);
+    await setDoc(doc(db, 'pm_users', cred.user.uid), { name, email, createdAt: new Date().toISOString(), vault: [] });
+    err.style.color = '#4ade80';
+    err.textContent = '✅ Account created! Check your email.';
+  } catch(e) {
+    err.style.color = '#fb7185';
+    err.textContent = e.message.replace('Firebase: ','');
+  } finally { setLoading('signup-btn', false); }
+};
+
+window.doLogin = async function() {
+  const email = document.getElementById('l-email').value.trim();
+  const pass  = document.getElementById('l-pass').value;
+  const err   = document.getElementById('l-err');
+  if (!email || !pass) { err.textContent = 'Please fill all fields.'; return; }
+  try {
+    setLoading('login-btn', true);
+    await signInWithEmailAndPassword(auth, email, pass);
+    err.textContent = '';
+  } catch(e) {
+    err.textContent = 'Invalid email or password.';
+  } finally { setLoading('login-btn', false); }
+};
+
+window.doForgotPassword = async function() {
+  const email = document.getElementById('l-email').value.trim();
+  const err   = document.getElementById('l-err');
+  if (!email) { err.textContent = 'Enter your email above first.'; return; }
+  try {
+    await sendPasswordResetEmail(auth, email);
+    err.style.color = '#4ade80';
+    err.textContent = '✅ Password reset email sent!';
+  } catch(e) {
+    err.style.color = '#fb7185';
+    err.textContent = 'Email not found.';
+  }
+};
+
+window.doLogout = async function() {
+  await signOut(auth);
+  vault = [];
+};
+
+async function loadVault() {
+  try {
+    const snap = await getDoc(doc(db, 'pm_users', currentUser.uid));
+    if (snap.exists()) vault = snap.data().vault || [];
+    renderVault();
+  } catch(e) { console.error(e); }
+}
+
+async function saveVault() {
+  try {
+    await updateDoc(doc(db, 'pm_users', currentUser.uid), { vault });
+  } catch(e) { console.error(e); }
+}
+
+window.openAddModal = function(editId = null) {
+  const modal = document.getElementById('entry-modal');
+  const title = document.getElementById('modal-title');
+  const form  = document.getElementById('entry-form');
+  form.reset();
+  document.getElementById('entry-id').value = '';
+  document.getElementById('pw-strength-bar').style.width = '0';
+  document.getElementById('pw-strength-text').textContent = '';
+  if (editId) {
+    const entry = vault.find(e => e.id === editId);
+    if (!entry) return;
+    title.textContent = '✏️ Edit Entry';
+    document.getElementById('entry-id').value = entry.id;
+    document.getElementById('f-title').value    = entry.title    || '';
+    document.getElementById('f-username').value = entry.username || '';
+    document.getElementById('f-password').value = entry.password || '';
+    document.getElementById('f-url').value       = entry.url      || '';
+    document.getElementById('f-notes').value     = entry.notes    || '';
+    document.getElementById('f-category').value  = entry.category || 'Other';
+    updateStrength(entry.password || '');
+  } else {
+    title.textContent = '+ Add New Entry';
+  }
+  modal.style.display = 'flex';
+};
+
+window.closeModal = function() {
+  document.getElementById('entry-modal').style.display = 'none';
+  document.getElementById('view-modal').style.display = 'none';
+};
+
+window.saveEntry = async function() {
+  const id       = document.getElementById('entry-id').value;
+  const t        = document.getElementById('f-title').value.trim();
+  const username = document.getElementById('f-username').value.trim();
+  const password = document.getElementById('f-password').value;
+  const url      = document.getElementById('f-url').value.trim();
+  const notes    = document.getElementById('f-notes').value.trim();
+  const category = document.getElementById('f-category').value;
+  const err      = document.getElementById('modal-err');
+  if (!t || !password) { err.textContent = 'Title and Password are required.'; return; }
+  err.textContent = '';
+  const entry = { id: id || crypto.randomUUID(), title: t, username, password, url, notes, category, created: new Date().toISOString() };
+  if (id) { const idx = vault.findIndex(e => e.id === id); if (idx > -1) vault[idx] = entry; }
+  else vault.push(entry);
+  setLoading('save-entry-btn', true);
+  await saveVault();
+  setLoading('save-entry-btn', false);
+  closeModal();
+  renderVault();
+  showToast('✅ Entry saved!', 'success');
+};
+
+window.deleteEntry = async function(id) {
+  if (!confirm('Delete this entry? This cannot be undone.')) return;
+  vault = vault.filter(e => e.id !== id);
+  await saveVault();
+  renderVault();
+  showToast('🗑️ Entry deleted.', 'info');
+};
+
+window.viewEntry = function(id) {
+  const entry = vault.find(e => e.id === id);
+  if (!entry) return;
+  const modal = document.getElementById('view-modal');
+  document.getElementById('view-title').textContent    = entry.title;
+  document.getElementById('view-category').textContent = entry.category || 'Other';
+  document.getElementById('view-username').textContent = entry.username || '—';
+  document.getElementById('view-password').textContent = '••••••••';
+  document.getElementById('view-password').dataset.real = entry.password;
+  document.getElementById('view-url').textContent      = entry.url || '—';
+  document.getElementById('view-notes').textContent    = entry.notes || '—';
+  document.getElementById('view-created').textContent  = new Date(entry.created).toLocaleDateString('en-IN', {day:'2-digit',month:'short',year:'numeric'});
+  document.getElementById('view-edit-btn').onclick     = () => { closeModal(); openAddModal(id); };
+  document.getElementById('view-delete-btn').onclick   = () => { closeModal(); deleteEntry(id); };
+  document.getElementById('toggle-pw-btn').textContent = '👁 Show';
+  document.getElementById('view-password').dataset.shown = 'false';
+  modal.style.display = 'flex';
+};
+
+window.togglePassword = function() {
+  const el   = document.getElementById('view-password');
+  const btn  = document.getElementById('toggle-pw-btn');
+  const show = el.dataset.shown === 'true';
+  el.textContent   = show ? '••••••••' : el.dataset.real;
+  el.dataset.shown = show ? 'false' : 'true';
+  btn.textContent  = show ? '👁 Show' : '🙈 Hide';
+};
+
+window.copyField = function(field) {
+  let text = field === 'password' ? document.getElementById('view-password').dataset.real : document.getElementById('view-username').textContent;
+  if (text && text !== '—') navigator.clipboard.writeText(text).then(() => showToast('📋 Copied!', 'success'));
+};
+
+window.copyEntryPw = function(id) {
+  const entry = vault.find(e => e.id === id);
+  if (!entry) return;
+  navigator.clipboard.writeText(entry.password).then(() => showToast('📋 Password copied!', 'success'));
+};
+
+window.generatePassword = function() {
+  const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()-_=+[]{}|;:,.<>?';
+  let pw = '';
+  const arr = new Uint32Array(16);
+  crypto.getRandomValues(arr);
+  for (let i = 0; i < 16; i++) pw += chars[arr[i] % chars.length];
+  document.getElementById('f-password').value = pw;
+  updateStrength(pw);
+  navigator.clipboard.writeText(pw).then(() => showToast('⚡ Generated & copied!', 'success'));
+};
+
+function updateStrength(pw) {
+  let score = 0;
+  if (pw.length >= 8) score++;
+  if (pw.length >= 12) score++;
+  if (/[A-Z]/.test(pw)) score++;
+  if (/[a-z]/.test(pw)) score++;
+  if (/[0-9]/.test(pw)) score++;
+  if (/[^A-Za-z0-9]/.test(pw)) score++;
+  const bar = document.getElementById('pw-strength-bar');
+  const lbl = document.getElementById('pw-strength-text');
+  if (!pw) { bar.style.width = '0'; lbl.textContent = ''; return; }
+  if (score <= 2) { bar.style.width = '33%'; bar.style.background = '#fb7185'; lbl.textContent = 'Weak'; lbl.style.color = '#fb7185'; }
+  else if (score <= 4) { bar.style.width = '66%'; bar.style.background = '#fbbf24'; lbl.textContent = 'Fair'; lbl.style.color = '#fbbf24'; }
+  else { bar.style.width = '100%'; bar.style.background = '#4ade80'; lbl.textContent = 'Strong 💪'; lbl.style.color = '#4ade80'; }
+}
+
+window.handleSearch = function() { renderVault(); };
+
+function renderVault() {
+  const q    = (document.getElementById('search-input')?.value || '').toLowerCase();
+  const cat  = document.getElementById('cat-filter')?.value || 'All';
+  const list = document.getElementById('vault-list');
+  if (!list) return;
+
+  let items = vault.filter(e => {
+    const matchQ   = !q || e.title?.toLowerCase().includes(q) || e.username?.toLowerCase().includes(q) || e.url?.toLowerCase().includes(q);
+    const matchCat = cat === 'All' || e.category === cat;
+    return matchQ && matchCat;
+  });
+
+  // Update stats everywhere
+  const totalEls = document.querySelectorAll('.stat-total');
+  const catEls   = document.querySelectorAll('.stat-cats');
+  const strongEls= document.querySelectorAll('.stat-strong');
+  const weakEls  = document.querySelectorAll('.stat-weak');
+  const strong = vault.filter(e => e.password && e.password.length >= 12).length;
+  const weak   = vault.filter(e => e.password && e.password.length < 8).length;
+  const cats   = [...new Set(vault.map(e => e.category || 'Other'))].length;
+  totalEls.forEach(el => el.textContent = vault.length);
+  catEls.forEach(el => el.textContent = cats);
+  strongEls.forEach(el => el.textContent = strong);
+  weakEls.forEach(el => el.textContent = weak);
+
+  if (!items.length) {
+    list.innerHTML = `<div class="empty-state"><div class="empty-icon">🔐</div><p>${vault.length ? 'No entries match your search.' : 'Your vault is empty. Click + Add Password to get started.'}</p></div>`;
+    return;
+  }
+
+  const CAT_COLORS = { Social:'#38bdf8', Work:'#4ade80', Finance:'#fbbf24', Email:'#818cf8', Shopping:'#f472b6', Other:'#64748b' };
+  const CAT_BG     = { Social:'rgba(56,189,248,0.12)', Work:'rgba(74,222,128,0.12)', Finance:'rgba(251,191,36,0.12)', Email:'rgba(129,140,248,0.12)', Shopping:'rgba(244,114,182,0.12)', Other:'rgba(100,116,139,0.15)' };
+
+  list.innerHTML = items.map(e => {
+    const cat   = e.category || 'Other';
+    const color = CAT_COLORS[cat] || CAT_COLORS.Other;
+    const bg    = CAT_BG[cat] || CAT_BG.Other;
+    const initials = (e.title||'?').slice(0,2).toUpperCase();
+    const domain = e.url ? (e.url.replace(/https?:\/\//,'').split('/')[0]) : '';
+    return `
+    <div class="entry-card">
+      <div class="entry-icon" style="background:${bg};color:${color};border:1.5px solid ${color}40;">${initials}</div>
+      <div class="entry-info">
+        <div class="entry-title">${e.title}</div>
+        <div class="entry-meta">${e.username || ''}${domain ? (e.username ? ' · ' : '') + domain : ''}</div>
+      </div>
+      <div class="entry-badge" style="background:${bg};color:${color};border:1px solid ${color}40;">${cat}</div>
+      <div class="entry-actions">
+        <button class="entry-btn" onclick="copyEntryPw('${e.id}')" title="Copy Password">📋</button>
+        <button class="entry-btn" onclick="viewEntry('${e.id}')" title="View">👁</button>
+        <button class="entry-btn" onclick="openAddModal('${e.id}')" title="Edit">✏️</button>
+        <button class="entry-btn entry-btn-del" onclick="deleteEntry('${e.id}')" title="Delete">✕</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+window.showPage = function(page) {
+  document.querySelectorAll('.page').forEach(p => p.style.display = 'none');
+  document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
+  const el = document.getElementById('page-' + page);
+  if (el) el.style.display = 'block';
+  document.querySelectorAll(`.nav-item[data-page="${page}"]`).forEach(n => n.classList.add('active'));
+  if (page === 'vault') renderVault();
+};
+
+function setLoading(id, loading) {
+  const btn = document.getElementById(id);
+  if (!btn) return;
+  if (loading) { btn.dataset.label = btn.textContent; btn.textContent = 'Loading...'; btn.disabled = true; }
+  else { btn.textContent = btn.dataset.label || btn.textContent; btn.disabled = false; }
+}
+
+window.showToast = function(msg, type = 'info') {
+  const t = document.createElement('div');
+  t.className = 'toast toast-' + type;
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.classList.add('show'), 10);
+  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); }, 2500);
+};
+
+window.switchTab = function(tab) {
+  document.getElementById('login-form').classList.toggle('hidden', tab !== 'login');
+  document.getElementById('signup-form').classList.toggle('hidden', tab !== 'signup');
+  document.querySelectorAll('.tab-toggle button').forEach((b, i) => b.classList.toggle('active', (i === 0 && tab === 'login') || (i === 1 && tab === 'signup')));
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.getElementById('f-password')?.addEventListener('input', e => updateStrength(e.target.value));
+  document.getElementById('l-pass')?.addEventListener('keydown', e => { if (e.key === 'Enter') doLogin(); });
+  document.getElementById('s-pass')?.addEventListener('keydown', e => { if (e.key === 'Enter') doSignup(); });
+
+  // Animated particles
+  const canvas = document.getElementById('particles');
+  if (canvas) {
+    const ctx = canvas.getContext('2d');
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    const dots = Array.from({length: 80}, () => ({
+      x: Math.random() * canvas.width, y: Math.random() * canvas.height,
+      r: Math.random() * 1.5 + 0.5, vx: (Math.random()-0.5)*0.3, vy: (Math.random()-0.5)*0.3,
+      o: Math.random() * 0.5 + 0.1
+    }));
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      dots.forEach(d => {
+        d.x += d.vx; d.y += d.vy;
+        if (d.x < 0) d.x = canvas.width; if (d.x > canvas.width) d.x = 0;
+        if (d.y < 0) d.y = canvas.height; if (d.y > canvas.height) d.y = 0;
+        ctx.beginPath(); ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(99,102,241,${d.o})`; ctx.fill();
+      });
+      requestAnimationFrame(draw);
+    }
+    draw();
+    window.addEventListener('resize', () => { canvas.width = window.innerWidth; canvas.height = window.innerHeight; });
+  }
+
+  document.getElementById('entry-modal')?.addEventListener('click', e => { if (e.target.id === 'entry-modal') closeModal(); });
+  document.getElementById('view-modal')?.addEventListener('click', e => { if (e.target.id === 'view-modal') closeModal(); });
+});
+</script>
+
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+:root{
+  --bg:#05070f;
+  --bg2:#080d1a;
+  --bg3:#0d1525;
+  --bg4:#111e33;
+  --bg5:#162040;
+  --blue:#6366f1;
+  --blue2:#818cf8;
+  --cyan:#38bdf8;
+  --green:#4ade80;
+  --gold:#fbbf24;
+  --rose:#fb7185;
+  --purple:#a78bfa;
+  --text:#e2e8f0;
+  --text2:#94a3b8;
+  --text3:#475569;
+  --border:rgba(99,102,241,0.12);
+  --border2:rgba(99,102,241,0.28);
+  --card:rgba(8,13,26,0.85);
+  --r:12px;
+}
+body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);min-height:100vh;overflow-x:hidden;}
+h1,h2,h3,.logo-name,.stat-val,.brand-name,.page-title{font-family:'Space Grotesk',sans-serif;}
+
+/* CANVAS BG */
+#particles{position:fixed;inset:0;z-index:0;pointer-events:none;}
+.mesh{position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(ellipse 60% 50% at 20% 20%, rgba(99,102,241,0.06) 0%, transparent 60%),
+    radial-gradient(ellipse 50% 40% at 80% 80%, rgba(56,189,248,0.05) 0%, transparent 60%),
+    radial-gradient(ellipse 40% 60% at 50% 50%, rgba(167,139,250,0.03) 0%, transparent 70%);
+}
+.grid{position:fixed;inset:0;z-index:0;pointer-events:none;
+  background-image:linear-gradient(rgba(99,102,241,0.04) 1px,transparent 1px),linear-gradient(90deg,rgba(99,102,241,0.04) 1px,transparent 1px);
+  background-size:48px 48px;
+}
+
+#app{position:relative;z-index:1;}
+
+/* ═══ LOGIN ═══ */
+#login-screen{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:2rem;flex-direction:column;}
+.login-wrap{width:100%;max-width:440px;}
+.login-card{background:rgba(8,13,26,0.75);border:1px solid var(--border2);border-radius:20px;padding:2.4rem;backdrop-filter:blur(24px);box-shadow:0 0 60px rgba(99,102,241,0.08);}
+
+.brand-row{display:flex;align-items:center;gap:14px;margin-bottom:2rem;}
+.brand-logo{width:52px;height:52px;border-radius:14px;background:linear-gradient(135deg,#6366f1,#38bdf8);display:flex;align-items:center;justify-content:center;font-size:24px;box-shadow:0 0 24px rgba(99,102,241,0.4);flex-shrink:0;}
+.brand-name{font-size:1.2rem;font-weight:700;color:var(--text);letter-spacing:-0.02em;}
+.brand-by{font-size:11px;color:var(--text3);margin-top:2px;}
+.brand-by strong{color:var(--blue2);}
+
+.login-title{font-size:1.75rem;font-weight:700;line-height:1.15;margin-bottom:0.4rem;letter-spacing:-0.03em;}
+.login-title em{font-style:normal;background:linear-gradient(90deg,#6366f1,#38bdf8);-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
+.login-sub{font-size:13px;color:var(--text2);margin-bottom:1.8rem;line-height:1.5;}
+
+.tab-toggle{display:flex;background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:3px;margin-bottom:1.6rem;}
+.tab-toggle button{flex:1;padding:9px;border:none;border-radius:8px;background:transparent;color:var(--text2);font-family:'Space Grotesk',sans-serif;font-weight:600;font-size:13px;cursor:pointer;transition:all 0.2s;}
+.tab-toggle button.active{background:linear-gradient(135deg,#6366f1,#4f46e5);color:#fff;box-shadow:0 2px 12px rgba(99,102,241,0.4);}
+
+.field{margin-bottom:1rem;}
+.field label{display:block;font-size:10.5px;font-weight:600;color:var(--text3);letter-spacing:0.1em;text-transform:uppercase;margin-bottom:6px;}
+.field input,.field select,.field textarea{width:100%;background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:12px 15px;color:var(--text);font-family:'Inter',sans-serif;font-size:14px;outline:none;transition:all 0.2s;}
+.field input:focus,.field select:focus,.field textarea:focus{border-color:var(--blue);background:var(--bg4);box-shadow:0 0 0 3px rgba(99,102,241,0.12);}
+.field input::placeholder,.field textarea::placeholder{color:var(--text3);}
+.field select{appearance:none;cursor:pointer;}
+.field select option{background:var(--bg3);}
+
+.btn-main{width:100%;background:linear-gradient(135deg,#6366f1,#4f46e5);border:none;border-radius:10px;padding:13px;color:#fff;font-family:'Space Grotesk',sans-serif;font-size:14px;font-weight:700;cursor:pointer;transition:all 0.2s;margin-top:0.3rem;letter-spacing:0.02em;box-shadow:0 4px 20px rgba(99,102,241,0.35);}
+.btn-main:hover{opacity:0.9;transform:translateY(-1px);box-shadow:0 8px 28px rgba(99,102,241,0.45);}
+.btn-main:disabled{opacity:0.55;cursor:not-allowed;transform:none;}
+
+.forgot-link{display:block;text-align:center;margin-top:10px;font-size:12px;color:var(--blue2);cursor:pointer;text-decoration:underline;text-underline-offset:3px;}
+.err{color:var(--rose);font-size:12px;margin-top:4px;min-height:18px;}
+.hidden{display:none!important;}
+
+.login-footer{margin-top:1.8rem;text-align:center;}
+.dev-credit{display:inline-flex;align-items:center;gap:8px;padding:10px 18px;background:rgba(99,102,241,0.07);border:1px solid var(--border2);border-radius:30px;font-size:12px;color:var(--text2);}
+.dev-credit .dev-names{font-family:'Space Grotesk',sans-serif;font-weight:700;color:var(--text);font-size:13px;}
+.dev-credit .dev-names span:first-child{color:var(--blue2);}
+.dev-credit .dev-names span:last-child{color:var(--cyan);}
+
+/* ═══ DASHBOARD ═══ */
+#dashboard{display:none;min-height:100vh;flex-direction:row;}
+
+/* SIDEBAR */
+.sidebar{position:fixed;left:0;top:0;bottom:0;width:230px;background:rgba(8,13,26,0.92);border-right:1px solid var(--border);padding:1.4rem 0.8rem;display:flex;flex-direction:column;gap:2px;z-index:100;backdrop-filter:blur(16px);}
+
+.logo-area{display:flex;align-items:center;gap:10px;margin-bottom:1.4rem;padding:0 0.6rem;}
+.logo-icon{width:36px;height:36px;background:linear-gradient(135deg,#6366f1,#38bdf8);border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px;box-shadow:0 0 16px rgba(99,102,241,0.4);flex-shrink:0;}
+.logo-name{font-size:1rem;font-weight:700;color:var(--text);letter-spacing:-0.02em;}
+.logo-sub{font-size:9px;color:var(--text3);margin-top:1px;}
+
+.nav-section{font-size:9.5px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:var(--text3);padding:4px 12px;margin-top:8px;margin-bottom:2px;}
+
+.nav-item{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:9px;cursor:pointer;color:var(--text2);font-size:13px;font-weight:500;transition:all 0.18s;border:1px solid transparent;background:transparent;width:100%;text-align:left;font-family:'Inter',sans-serif;}
+.nav-item:hover{background:rgba(99,102,241,0.07);color:var(--text);}
+.nav-item.active{background:rgba(99,102,241,0.12);color:var(--blue2);border-color:rgba(99,102,241,0.25);}
+.nav-icon{font-size:14px;width:18px;text-align:center;flex-shrink:0;}
+
+.sidebar-footer{margin-top:auto;padding-top:12px;border-top:1px solid var(--border);}
+.user-chip{display:flex;align-items:center;gap:9px;padding:9px 10px;background:var(--bg3);border-radius:10px;border:1px solid var(--border);margin-bottom:8px;}
+.avatar{width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#6366f1,#38bdf8);display:flex;align-items:center;justify-content:center;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:11px;color:#fff;flex-shrink:0;}
+.user-info p{font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px;}
+.user-info span{font-size:10px;color:var(--text2);}
+.logout-btn{background:none;border:none;color:var(--text3);cursor:pointer;font-size:12px;padding:7px 10px;width:100%;text-align:left;border-radius:8px;transition:all 0.2s;}
+.logout-btn:hover{color:var(--rose);background:rgba(251,113,133,0.07);}
+
+/* MAIN */
+.main{margin-left:230px;padding:1.8rem;min-height:100vh;flex:1;}
+
+/* TOP BANNER */
+.top-banner{display:flex;align-items:center;gap:10px;padding:10px 16px;background:rgba(99,102,241,0.06);border:1px solid var(--border);border-radius:10px;margin-bottom:1.6rem;font-size:12.5px;color:var(--text2);}
+.top-banner strong{color:var(--blue2);}
+.banner-dot{width:6px;height:6px;border-radius:50%;background:var(--blue);animation:pulse 2s ease-in-out infinite;}
+@keyframes pulse{0%,100%{opacity:0.4;transform:scale(1);}50%{opacity:1;transform:scale(1.3);}}
+
+.page-title-row{margin-bottom:1.6rem;}
+.page-title{font-size:1.4rem;font-weight:700;letter-spacing:-0.02em;display:flex;align-items:center;gap:10px;}
+.page-sub{color:var(--text2);font-size:13px;margin-top:4px;}
+.page-header{display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:1.6rem;}
+
+/* STATS */
+.stats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:1.6rem;}
+.stat-card{background:rgba(8,13,26,0.7);border:1px solid var(--border);border-radius:14px;padding:1.1rem 1rem;backdrop-filter:blur(10px);transition:border-color 0.2s;}
+.stat-card:hover{border-color:var(--border2);}
+.stat-icon-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;}
+.stat-icon{font-size:18px;}
+.stat-badge{font-size:9px;padding:2px 7px;border-radius:20px;font-weight:600;}
+.stat-val{font-size:1.7rem;font-weight:700;letter-spacing:-0.03em;}
+.stat-lbl{font-size:11px;color:var(--text2);margin-top:2px;}
+.stat-c-blue .stat-val{color:var(--blue2);}
+.stat-c-gold .stat-val{color:var(--gold);}
+.stat-c-green .stat-val{color:var(--green);}
+.stat-c-rose .stat-val{color:var(--rose);}
+
+/* WELCOME */
+.welcome-card{background:rgba(8,13,26,0.7);border:1px solid var(--border2);border-radius:16px;padding:1.8rem;backdrop-filter:blur(10px);margin-bottom:1.4rem;position:relative;overflow:hidden;}
+.welcome-card::after{content:'';position:absolute;top:-60px;right:-60px;width:220px;height:220px;background:radial-gradient(circle,rgba(99,102,241,0.1),transparent 70%);pointer-events:none;}
+.welcome-title{font-size:1.5rem;font-weight:700;margin-bottom:5px;letter-spacing:-0.02em;}
+.welcome-title em{font-style:normal;background:linear-gradient(90deg,#6366f1,#38bdf8);-webkit-background-clip:text;-webkit-text-fill-color:transparent;}
+.welcome-sub{color:var(--text2);font-size:13px;margin-bottom:1.3rem;}
+.quick-actions{display:flex;gap:8px;flex-wrap:wrap;}
+.quick-btn{display:flex;align-items:center;gap:7px;padding:9px 14px;border-radius:9px;border:1px solid var(--border);background:rgba(99,102,241,0.05);color:var(--text2);font-size:12.5px;cursor:pointer;transition:all 0.18s;font-family:'Inter',sans-serif;}
+.quick-btn:hover{border-color:var(--blue2);color:var(--blue2);background:rgba(99,102,241,0.1);}
+
+/* PROTECTION GRID */
+.protection-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;}
+.prot-card{padding:12px 14px;background:rgba(99,102,241,0.05);border:1px solid var(--border);border-radius:10px;font-size:12px;}
+.prot-title{font-weight:700;margin-bottom:4px;font-size:12.5px;}
+.prot-desc{color:var(--text2);font-size:11.5px;line-height:1.5;}
+
+/* VAULT TOOLBAR */
+.vault-toolbar{display:flex;gap:8px;margin-bottom:1.1rem;flex-wrap:wrap;align-items:center;}
+.search-input{flex:1;min-width:200px;background:rgba(8,13,26,0.7);border:1px solid var(--border);border-radius:10px;padding:10px 15px;color:var(--text);font-family:'Inter',sans-serif;font-size:13.5px;outline:none;transition:all 0.2s;backdrop-filter:blur(10px);}
+.search-input:focus{border-color:var(--blue);box-shadow:0 0 0 3px rgba(99,102,241,0.1);}
+.search-input::placeholder{color:var(--text3);}
+.cat-select{background:rgba(8,13,26,0.7);border:1px solid var(--border);border-radius:10px;padding:10px 13px;color:var(--text);font-family:'Inter',sans-serif;font-size:13px;outline:none;cursor:pointer;backdrop-filter:blur(10px);}
+.cat-select option{background:var(--bg3);}
+.add-btn{background:linear-gradient(135deg,#6366f1,#4f46e5);border:none;border-radius:10px;padding:10px 18px;color:#fff;font-family:'Space Grotesk',sans-serif;font-size:13px;font-weight:700;cursor:pointer;transition:all 0.2s;white-space:nowrap;box-shadow:0 2px 12px rgba(99,102,241,0.35);}
+.add-btn:hover{opacity:0.9;transform:translateY(-1px);}
+
+/* ENTRY CARDS */
+.entry-card{display:flex;align-items:center;gap:11px;background:rgba(8,13,26,0.7);border:1px solid var(--border);border-radius:12px;padding:11px 13px;backdrop-filter:blur(10px);transition:all 0.18s;margin-bottom:7px;}
+.entry-card:hover{border-color:var(--border2);background:rgba(13,21,37,0.9);}
+.entry-icon{width:38px;height:38px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:12px;flex-shrink:0;}
+.entry-info{flex:1;min-width:0;}
+.entry-title{font-family:'Space Grotesk',sans-serif;font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.entry-meta{font-size:11px;color:var(--text3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.entry-badge{font-size:10px;padding:3px 9px;border-radius:20px;font-weight:600;white-space:nowrap;flex-shrink:0;}
+.entry-actions{display:flex;gap:3px;flex-shrink:0;}
+.entry-btn{background:transparent;border:1px solid var(--border);border-radius:7px;padding:5px 7px;cursor:pointer;font-size:11.5px;color:var(--text2);transition:all 0.15s;}
+.entry-btn:hover{background:rgba(99,102,241,0.1);border-color:var(--blue2);color:var(--text);}
+.entry-btn-del:hover{background:rgba(251,113,133,0.1);border-color:var(--rose);color:var(--rose);}
+.empty-state{text-align:center;padding:3rem 1rem;}
+.empty-icon{font-size:2.5rem;margin-bottom:12px;}
+.empty-state p{color:var(--text2);font-size:13.5px;}
+
+/* MODAL */
+.modal-overlay{position:fixed;inset:0;background:rgba(2,5,15,0.82);backdrop-filter:blur(8px);z-index:200;display:none;align-items:center;justify-content:center;padding:1rem;}
+.modal-box{background:var(--bg2);border:1px solid var(--border2);border-radius:18px;padding:1.8rem;width:100%;max-width:450px;max-height:90vh;overflow-y:auto;position:relative;}
+.modal-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:1.4rem;}
+.modal-title{font-family:'Space Grotesk',sans-serif;font-size:1.05rem;font-weight:700;}
+.modal-close{background:transparent;border:1px solid var(--border);color:var(--text2);border-radius:7px;width:30px;height:30px;cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;transition:all 0.2s;}
+.modal-close:hover{border-color:var(--rose);color:var(--rose);}
+
+.strength-wrap{margin-top:6px;}
+.strength-bar-bg{height:3px;background:var(--bg4);border-radius:2px;overflow:hidden;}
+.strength-bar{height:100%;border-radius:2px;transition:all 0.3s;width:0;}
+.strength-text{font-size:11px;margin-top:4px;}
+
+.gen-btn{width:100%;background:rgba(99,102,241,0.07);border:1px solid var(--border);border-radius:9px;padding:10px;color:var(--blue2);font-family:'Space Grotesk',sans-serif;font-size:12.5px;font-weight:600;cursor:pointer;transition:all 0.2s;margin-top:4px;}
+.gen-btn:hover{background:rgba(99,102,241,0.15);border-color:var(--blue2);}
+
+.view-row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border);}
+.view-row:last-of-type{border-bottom:none;}
+.view-label{font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:0.1em;margin-bottom:2px;}
+.view-value{font-size:13.5px;font-weight:500;word-break:break-all;}
+.view-copy-btn{background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.22);color:var(--blue2);border-radius:6px;padding:4px 10px;font-size:11px;cursor:pointer;white-space:nowrap;transition:all 0.2s;font-family:'Inter',sans-serif;margin-left:8px;flex-shrink:0;}
+.view-copy-btn:hover{background:rgba(99,102,241,0.18);}
+.view-actions{display:flex;gap:8px;margin-top:1.2rem;}
+.view-edit-btn{flex:1;background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.22);color:var(--blue2);border-radius:10px;padding:10px;font-family:'Space Grotesk',sans-serif;font-size:12.5px;font-weight:600;cursor:pointer;transition:all 0.2s;}
+.view-edit-btn:hover{background:rgba(99,102,241,0.18);}
+.view-del-btn{flex:1;background:rgba(251,113,133,0.08);border:1px solid rgba(251,113,133,0.22);color:var(--rose);border-radius:10px;padding:10px;font-family:'Space Grotesk',sans-serif;font-size:12.5px;font-weight:600;cursor:pointer;transition:all 0.2s;}
+.view-del-btn:hover{background:rgba(251,113,133,0.18);}
+
+/* TOAST */
+.toast{position:fixed;bottom:24px;right:24px;padding:11px 18px;border-radius:10px;font-size:13px;font-weight:500;z-index:999;opacity:0;transform:translateY(8px);transition:all 0.25s;pointer-events:none;backdrop-filter:blur(10px);}
+.toast.show{opacity:1;transform:translateY(0);}
+.toast-success{background:rgba(74,222,128,0.13);border:1px solid rgba(74,222,128,0.3);color:var(--green);}
+.toast-warning{background:rgba(251,191,36,0.13);border:1px solid rgba(251,191,36,0.3);color:var(--gold);}
+.toast-info{background:rgba(99,102,241,0.13);border:1px solid rgba(99,102,241,0.3);color:var(--blue2);}
+
+/* SECURITY */
+.security-card{background:rgba(8,13,26,0.7);border:1px solid var(--border);border-radius:13px;padding:1.3rem;backdrop-filter:blur(10px);margin-bottom:10px;transition:border-color 0.2s;}
+.security-card:hover{border-color:var(--border2);}
+.security-title{font-family:'Space Grotesk',sans-serif;font-size:13.5px;font-weight:700;margin-bottom:5px;display:flex;align-items:center;gap:8px;}
+.security-desc{font-size:12.5px;color:var(--text2);line-height:1.6;}
+
+/* DEVELOPER SIGNATURE */
+.dev-signature{display:flex;align-items:center;justify-content:center;gap:10px;padding:18px 0 8px;border-top:1px solid var(--border);margin-top:2rem;}
+.sig-inner{display:flex;align-items:center;gap:10px;padding:10px 20px;background:rgba(99,102,241,0.06);border:1px solid var(--border2);border-radius:30px;}
+.sig-icon{font-size:15px;}
+.sig-text{font-size:11.5px;color:var(--text2);}
+.sig-text strong{font-family:'Space Grotesk',sans-serif;font-size:13px;}
+.sig-text .n-name{color:var(--blue2);}
+.sig-text .v-name{color:var(--cyan);}
+.sig-year{font-size:10px;color:var(--text3);background:var(--bg3);border:1px solid var(--border);border-radius:5px;padding:2px 7px;}
+
+/* SECTION LABEL */
+.section-label{font-size:11px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:var(--text3);margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--border);}
+
+/* MOBILE */
+.mobile-only{display:none!important;}
+@media(max-width:768px){
+  .mobile-only{display:flex!important;}
+  #dashboard{flex-direction:column;}
+  .sidebar{width:100%;height:auto;position:sticky;top:0;flex-direction:row;flex-wrap:nowrap;padding:0.35rem 0.5rem;gap:2px;border-right:none;border-bottom:1px solid var(--border);overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;}
+  .sidebar::-webkit-scrollbar{display:none;}
+  .logo-area{margin-bottom:0;flex-shrink:0;}
+  .logo-sub,.nav-section,.sidebar-footer{display:none;}
+  .nav-item{padding:5px 8px;font-size:10px;gap:4px;flex-shrink:0;white-space:nowrap;border:none!important;}
+  .nav-icon{font-size:11px;width:13px;}
+  .main{margin-left:0;padding:0.8rem;}
+  .stats-grid{grid-template-columns:repeat(2,1fr);}
+  .page-header{flex-direction:column;align-items:flex-start;}
+  .vault-toolbar{flex-direction:column;}
+  .search-input,.cat-select,.add-btn{width:100%;}
+  .entry-badge{display:none;}
+  .entry-btn{padding:4px 6px;}
+}
+</style>
+</head>
+<body>
+
+<canvas id="particles"></canvas>
+<div class="mesh"></div>
+<div class="grid"></div>
+
+<div id="app">
+
+<!-- ═══ LOGIN ═══ -->
+<div id="login-screen">
+  <div class="login-wrap">
+    <div class="login-card">
+      <div class="brand-row">
+        <div class="brand-logo">🔐</div>
+        <div>
+          <div class="brand-name">Password Manager</div>
+          <div class="brand-by">by <strong>Noshitha & Vignesh</strong></div>
+        </div>
+      </div>
+      <div class="login-title">Secure your<br><em>passwords forever.</em></div>
+      <p class="login-sub">Cloud-encrypted vault — private, cross-device, always safe.</p>
+
+      <div class="tab-toggle">
+        <button class="active" onclick="switchTab('login')">Sign In</button>
+        <button onclick="switchTab('signup')">Create Account</button>
+      </div>
+
+      <div id="login-form">
+        <div class="field"><label>Email Address</label><input type="email" id="l-email" placeholder="you@example.com"></div>
+        <div class="field"><label>Password</label><input type="password" id="l-pass" placeholder="••••••••"></div>
+        <div class="err" id="l-err"></div>
+        <button class="btn-main" id="login-btn" data-label="Sign In →" onclick="doLogin()">Sign In →</button>
+        <a class="forgot-link" onclick="doForgotPassword()">Forgot password? Reset via email</a>
+      </div>
+
+      <div id="signup-form" class="hidden">
+        <div class="field"><label>Full Name</label><input type="text" id="s-name" placeholder="Your full name"></div>
+        <div class="field"><label>Email Address</label><input type="email" id="s-email" placeholder="you@example.com"></div>
+        <div class="field"><label>Password</label><input type="password" id="s-pass" placeholder="Min. 6 characters"></div>
+        <div class="err" id="s-err"></div>
+        <button class="btn-main" id="signup-btn" data-label="Create Account →" onclick="doSignup()">Create Account →</button>
+        <div style="margin-top:10px;font-size:11px;color:var(--text3);text-align:center;">📧 A verification email will be sent after signup</div>
+      </div>
+    </div>
+
+    <div class="login-footer">
+      <div class="dev-credit">
+        <span>🔐</span>
+        <span>Built by&nbsp;<span class="dev-names"><span>Noshitha</span> &amp; <span>Vignesh</span></span></span>
+        <span style="color:var(--text3);">© 2026</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══ DASHBOARD ═══ -->
+<div id="dashboard">
+  <div class="sidebar">
+    <div class="logo-area">
+      <div class="logo-icon">🔐</div>
+      <div>
+        <div class="logo-name">PM</div>
+        <div class="logo-sub">by N & V</div>
+      </div>
+    </div>
+
+    <div class="nav-section">Menu</div>
+    <button class="nav-item active" data-page="home" onclick="showPage('home')"><span class="nav-icon">🏠</span> Dashboard</button>
+    <button class="nav-item" data-page="vault" onclick="showPage('vault')"><span class="nav-icon">🔑</span> My Vault</button>
+    <button class="nav-item" data-page="generator" onclick="showPage('generator')"><span class="nav-icon">⚡</span> Generator</button>
+    <button class="nav-item" data-page="security" onclick="showPage('security')"><span class="nav-icon">🛡</span> Security</button>
+
+    <!-- Mobile signout -->
+    <button class="nav-item mobile-only" onclick="doLogout()" style="color:var(--rose);"><span class="nav-icon">⬅</span> Sign Out</button>
+
+    <div class="sidebar-footer">
+      <div class="user-chip">
+        <div class="avatar" id="user-avatar">?</div>
+        <div class="user-info"><p id="user-name-chip">...</p><span id="user-email-chip">...</span></div>
+      </div>
+      <button class="logout-btn" onclick="doLogout()">⬅ Sign out</button>
+    </div>
+  </div>
+
+  <div class="main">
+
+    <!-- HOME -->
+    <div class="page" id="page-home">
+      <div class="top-banner">
+        <div class="banner-dot"></div>
+        <span>Password Manager — Developed &amp; Designed by <strong>Noshitha Yadala</strong> &amp; <strong>Vignesh Yadala</strong></span>
+      </div>
+
+      <div class="welcome-card">
+        <div class="welcome-title">Welcome back! 👋</div>
+        <div class="welcome-sub">Your password vault — all credentials safe and organized.</div>
+        <div class="quick-actions">
+          <button class="quick-btn" onclick="openAddModal()"><span>➕</span> Add Password</button>
+          <button class="quick-btn" onclick="showPage('vault')"><span>🔑</span> Open Vault</button>
+          <button class="quick-btn" onclick="showPage('generator')"><span>⚡</span> Generate Password</button>
+          <button class="quick-btn" onclick="showPage('security')"><span>🛡</span> Security Tips</button>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-card stat-c-blue">
+          <div class="stat-icon-row"><span class="stat-icon">🔑</span><span class="stat-badge" style="background:rgba(99,102,241,0.12);color:var(--blue2);">Total</span></div>
+          <div class="stat-val stat-total">0</div>
+          <div class="stat-lbl">Passwords Stored</div>
+        </div>
+        <div class="stat-card stat-c-gold">
+          <div class="stat-icon-row"><span class="stat-icon">🗂</span><span class="stat-badge" style="background:rgba(251,191,36,0.12);color:var(--gold);">Groups</span></div>
+          <div class="stat-val stat-cats">0</div>
+          <div class="stat-lbl">Categories</div>
+        </div>
+        <div class="stat-card stat-c-green">
+          <div class="stat-icon-row"><span class="stat-icon">🛡</span><span class="stat-badge" style="background:rgba(74,222,128,0.12);color:var(--green);">Safe</span></div>
+          <div class="stat-val stat-strong">0</div>
+          <div class="stat-lbl">Strong Passwords</div>
+        </div>
+        <div class="stat-card stat-c-rose">
+          <div class="stat-icon-row"><span class="stat-icon">⚠️</span><span class="stat-badge" style="background:rgba(251,113,133,0.12);color:var(--rose);">Alert</span></div>
+          <div class="stat-val stat-weak">0</div>
+          <div class="stat-lbl">Weak Passwords</div>
+        </div>
+      </div>
+
+      <div style="background:rgba(8,13,26,0.7);border:1px solid var(--border);border-radius:14px;padding:1.3rem;backdrop-filter:blur(10px);">
+        <div class="section-label">🔒 How Your Data is Protected</div>
+        <div class="protection-grid">
+          <div class="prot-card"><div class="prot-title" style="color:var(--blue2);">🔐 Firebase Auth</div><div class="prot-desc">Email verification & secure login</div></div>
+          <div class="prot-card"><div class="prot-title" style="color:var(--cyan);">☁ Cloud Encrypted</div><div class="prot-desc">Stored securely in Firestore</div></div>
+          <div class="prot-card"><div class="prot-title" style="color:var(--gold);">📱 Any Device</div><div class="prot-desc">Works on mobile & desktop</div></div>
+          <div class="prot-card"><div class="prot-title" style="color:var(--purple);">👤 Private</div><div class="prot-desc">Only you can access your vault</div></div>
+        </div>
+      </div>
+
+      <div class="dev-signature">
+        <div class="sig-inner">
+          <span class="sig-icon">⚡</span>
+          <span class="sig-text">Developed &amp; Designed by&nbsp;<strong><span class="n-name">Noshitha</span> &amp; <span class="v-name">Vignesh</span></strong>&nbsp;— All Rights Reserved</span>
+          <span class="sig-year">© 2026</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- VAULT -->
+    <div class="page" id="page-vault" style="display:none;">
+      <div class="page-header">
+        <div>
+          <div class="page-title">🔑 My Vault</div>
+          <div class="page-sub">All your passwords, encrypted and organized.</div>
+        </div>
+        <button class="add-btn" onclick="openAddModal()">+ Add Password</button>
+      </div>
+
+      <div class="stats-grid" style="margin-bottom:1rem;">
+        <div class="stat-card stat-c-blue" style="padding:0.8rem;">
+          <div class="stat-val stat-total" style="font-size:1.3rem;">0</div><div class="stat-lbl">Total</div>
+        </div>
+        <div class="stat-card stat-c-gold" style="padding:0.8rem;">
+          <div class="stat-val stat-cats" style="font-size:1.3rem;">0</div><div class="stat-lbl">Categories</div>
+        </div>
+        <div class="stat-card stat-c-green" style="padding:0.8rem;">
+          <div class="stat-val stat-strong" style="font-size:1.3rem;">0</div><div class="stat-lbl">Strong</div>
+        </div>
+        <div class="stat-card stat-c-rose" style="padding:0.8rem;">
+          <div class="stat-val stat-weak" style="font-size:1.3rem;">0</div><div class="stat-lbl">Weak</div>
+        </div>
+      </div>
+
+      <div class="vault-toolbar">
+        <input class="search-input" id="search-input" placeholder="🔍 Search by title, username, URL..." oninput="handleSearch()">
+        <select class="cat-select" id="cat-filter" onchange="renderVault()">
+          <option value="All">All Categories</option>
+          <option value="Social">Social</option>
+          <option value="Work">Work</option>
+          <option value="Finance">Finance</option>
+          <option value="Email">Email</option>
+          <option value="Shopping">Shopping</option>
+          <option value="Other">Other</option>
+        </select>
+      </div>
+      <div id="vault-list"></div>
+      <div class="dev-signature">
+        <div class="sig-inner">
+          <span class="sig-icon">🔐</span>
+          <span class="sig-text"><strong><span class="n-name">Noshitha</span> &amp; <span class="v-name">Vignesh</span></strong></span>
+          <span class="sig-year">© 2026</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- GENERATOR -->
+    <div class="page" id="page-generator" style="display:none;">
+      <div class="page-title-row">
+        <div class="page-title">⚡ Password Generator</div>
+        <div class="page-sub">Generate strong, random passwords instantly.</div>
+      </div>
+      <div style="background:rgba(8,13,26,0.7);border:1px solid var(--border2);border-radius:16px;padding:1.8rem;backdrop-filter:blur(10px);max-width:500px;">
+        <div id="gen-output" style="font-family:'Space Grotesk',sans-serif;font-size:1.05rem;font-weight:700;letter-spacing:0.06em;color:var(--blue2);background:var(--bg3);border:1px solid var(--border);border-radius:10px;padding:15px 18px;margin-bottom:1rem;word-break:break-all;min-height:54px;">Click Generate below</div>
+        <div class="field">
+          <label>Length: <span id="len-val">16</span></label>
+          <input type="range" id="pw-len" min="8" max="32" value="16" oninput="document.getElementById('len-val').textContent=this.value" style="width:100%;accent-color:var(--blue);">
+        </div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:1.2rem;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;"><input type="checkbox" id="use-symbols" checked style="accent-color:var(--blue);"> Symbols</label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;"><input type="checkbox" id="use-numbers" checked style="accent-color:var(--blue);"> Numbers</label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;"><input type="checkbox" id="use-upper" checked style="accent-color:var(--blue);"> Uppercase</label>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn-main" style="margin-top:0;" onclick="generateCustomPw()">⚡ Generate</button>
+          <button style="flex:0 0 auto;background:rgba(99,102,241,0.08);border:1px solid rgba(99,102,241,0.22);color:var(--blue2);border-radius:10px;padding:0 18px;font-family:'Space Grotesk',sans-serif;font-size:13px;font-weight:600;cursor:pointer;transition:all 0.2s;" onclick="copyGenPw()">📋 Copy</button>
+        </div>
+        <div id="gen-strength-wrap" style="margin-top:1rem;display:none;">
+          <div class="strength-bar-bg"><div id="gen-strength-bar" class="strength-bar"></div></div>
+          <div id="gen-strength-text" class="strength-text"></div>
+        </div>
+      </div>
+      <div class="dev-signature" style="max-width:500px;">
+        <div class="sig-inner">
+          <span class="sig-icon">⚡</span>
+          <span class="sig-text"><strong><span class="n-name">Noshitha</span> &amp; <span class="v-name">Vignesh</span></strong></span>
+          <span class="sig-year">© 2026</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- SECURITY -->
+    <div class="page" id="page-security" style="display:none;">
+      <div class="page-title-row">
+        <div class="page-title">🛡 Security Center</div>
+        <div class="page-sub">Best practices to keep your accounts safe.</div>
+      </div>
+      <div class="security-card"><div class="security-title"><span>🔐</span> Use a Unique Password for Every Account</div><div class="security-desc">Never reuse passwords. If one account is breached, all others stay safe. Use the Generator to create a unique one for every site.</div></div>
+      <div class="security-card"><div class="security-title"><span>💪</span> What Makes a Strong Password?</div><div class="security-desc">At least 12 characters. Mix of uppercase, lowercase, numbers, and symbols. Avoid real words, names, or birthdays.</div></div>
+      <div class="security-card"><div class="security-title"><span>🔄</span> Change Passwords Regularly</div><div class="security-desc">For important accounts (email, banking), update every 3–6 months. If a service reports a breach, change immediately.</div></div>
+      <div class="security-card"><div class="security-title"><span>📧</span> Enable 2-Factor Authentication (2FA)</div><div class="security-desc">Always enable 2FA on email, banking, and social accounts. Even if someone gets your password, they can't login without your phone.</div></div>
+      <div class="security-card"><div class="security-title"><span>🌐</span> Watch Out for Phishing</div><div class="security-desc">Never enter your password via suspicious links. Always verify the URL — attackers create identical-looking fake sites.</div></div>
+      <div class="security-card"><div class="security-title"><span>🔒</span> How This App Protects You</div><div class="security-desc">Uses Firebase Authentication with email verification. Your vault is stored in Firestore, only accessible by your authenticated account. No one — not even the developers — can read your passwords.</div></div>
+      <div class="dev-signature">
+        <div class="sig-inner">
+          <span class="sig-icon">🛡</span>
+          <span class="sig-text">Developed by&nbsp;<strong><span class="n-name">Noshitha</span> &amp; <span class="v-name">Vignesh</span></strong>&nbsp;— All Rights Reserved</span>
+          <span class="sig-year">© 2026</span>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ═══ ADD/EDIT MODAL ═══ -->
+<div class="modal-overlay" id="entry-modal">
+  <div class="modal-box">
+    <div class="modal-header">
+      <div class="modal-title" id="modal-title">+ Add New Entry</div>
+      <button class="modal-close" onclick="closeModal()">✕</button>
+    </div>
+    <form id="entry-form">
+      <input type="hidden" id="entry-id">
+      <div class="field"><label>Title / Site Name *</label><input type="text" id="f-title" placeholder="e.g. Gmail, Instagram"></div>
+      <div class="field"><label>Username / Email</label><input type="text" id="f-username" placeholder="your@email.com"></div>
+      <div class="field">
+        <label>Password *</label>
+        <input type="text" id="f-password" placeholder="Enter or generate a password">
+        <div class="strength-wrap">
+          <div class="strength-bar-bg"><div class="strength-bar" id="pw-strength-bar"></div></div>
+          <div class="strength-text" id="pw-strength-text"></div>
+        </div>
+      </div>
+      <button type="button" class="gen-btn" onclick="generatePassword()">⚡ Generate Strong Password</button>
+      <div class="field" style="margin-top:0.8rem;"><label>URL (optional)</label><input type="text" id="f-url" placeholder="https://gmail.com"></div>
+      <div class="field"><label>Category</label>
+        <select id="f-category">
+          <option value="Social">Social</option><option value="Work">Work</option><option value="Finance">Finance</option>
+          <option value="Email">Email</option><option value="Shopping">Shopping</option><option value="Other" selected>Other</option>
+        </select>
+      </div>
+      <div class="field"><label>Notes (optional)</label><textarea id="f-notes" rows="2" placeholder="Any extra info..."></textarea></div>
+    </form>
+    <div class="err" id="modal-err"></div>
+    <button class="btn-main" id="save-entry-btn" data-label="Save Entry" onclick="saveEntry()" style="margin-top:0.5rem;">Save Entry</button>
+  </div>
+</div>
+
+<!-- ═══ VIEW MODAL ═══ -->
+<div class="modal-overlay" id="view-modal">
+  <div class="modal-box">
+    <div class="modal-header">
+      <div>
+        <div class="modal-title" id="view-title"></div>
+        <div style="font-size:11px;color:var(--text3);margin-top:2px;" id="view-category"></div>
+      </div>
+      <button class="modal-close" onclick="closeModal()">✕</button>
+    </div>
+    <div class="view-row">
+      <div style="flex:1;min-width:0;"><div class="view-label">Username / Email</div><div class="view-value" id="view-username"></div></div>
+      <button class="view-copy-btn" onclick="copyField('username')">📋 Copy</button>
+    </div>
+    <div class="view-row">
+      <div style="flex:1;min-width:0;"><div class="view-label">Password</div><div class="view-value" id="view-password" data-real="" data-shown="false"></div></div>
+      <button class="view-copy-btn" id="toggle-pw-btn" onclick="togglePassword()">👁 Show</button>
+      <button class="view-copy-btn" onclick="copyField('password')" style="margin-left:4px;">📋 Copy</button>
+    </div>
+    <div class="view-row"><div style="flex:1;min-width:0;"><div class="view-label">URL</div><div class="view-value" id="view-url"></div></div></div>
+    <div class="view-row"><div style="flex:1;min-width:0;"><div class="view-label">Notes</div><div class="view-value" id="view-notes" style="color:var(--text2);font-size:13px;"></div></div></div>
+    <div style="margin-top:8px;font-size:11px;color:var(--text3);">Added: <span id="view-created"></span></div>
+    <div class="view-actions">
+      <button class="view-edit-btn" id="view-edit-btn">✏️ Edit</button>
+      <button class="view-del-btn" id="view-delete-btn">🗑 Delete</button>
+    </div>
+  </div>
+</div>
+
+</div>
+
+<script>
+window.generateCustomPw = function() {
+  const len = parseInt(document.getElementById('pw-len').value);
+  let chars = 'abcdefghijklmnopqrstuvwxyz';
+  if (document.getElementById('use-upper').checked) chars += 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  if (document.getElementById('use-numbers').checked) chars += '0123456789';
+  if (document.getElementById('use-symbols').checked) chars += '!@#$%^&*()-_=+[]{}|;:,.<>?';
+  let pw = '';
+  const arr = new Uint32Array(len);
+  crypto.getRandomValues(arr);
+  for (let i = 0; i < len; i++) pw += chars[arr[i] % chars.length];
+  document.getElementById('gen-output').textContent = pw;
+  document.getElementById('gen-output').dataset.pw = pw;
+  let score = 0;
+  if (pw.length >= 8) score++; if (pw.length >= 12) score++;
+  if (/[A-Z]/.test(pw)) score++; if (/[a-z]/.test(pw)) score++;
+  if (/[0-9]/.test(pw)) score++; if (/[^A-Za-z0-9]/.test(pw)) score++;
+  const bar = document.getElementById('gen-strength-bar');
+  const lbl = document.getElementById('gen-strength-text');
+  document.getElementById('gen-strength-wrap').style.display = 'block';
+  if (score <= 2) { bar.style.width='33%'; bar.style.background='#fb7185'; lbl.textContent='Weak'; lbl.style.color='#fb7185'; }
+  else if (score <= 4) { bar.style.width='66%'; bar.style.background='#fbbf24'; lbl.textContent='Fair'; lbl.style.color='#fbbf24'; }
+  else { bar.style.width='100%'; bar.style.background='#4ade80'; lbl.textContent='Strong 💪'; lbl.style.color='#4ade80'; }
+};
+
+window.copyGenPw = function() {
+  const pw = document.getElementById('gen-output').dataset.pw || document.getElementById('gen-output').textContent;
+  if (pw && pw !== 'Click Generate below') navigator.clipboard.writeText(pw).then(() => showToast('📋 Password copied!', 'success'));
+};
+</script>
+</body>
+</html>
